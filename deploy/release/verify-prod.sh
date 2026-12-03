@@ -64,7 +64,10 @@ set -euo pipefail
 DB_NAME="$1"
 
 DISK_FREE=$(df -h / | awk 'NR==2 {print $4}')
-CONTAINER_JSON=$(docker inspect nanafox-router-formal-router --format '{{json .}}')
+# Only the fields we read: the full inspect output carries secrets in Config.Env,
+# and it is passed to python3 on the command line (visible in ps).
+CONTAINER_JSON=$(docker inspect nanafox-router-formal-router --format '{"Image":{{json .Image}},"RestartCount":{{json .RestartCount}},"State":{{json .State}},"Config":{"Labels":{{json .Config.Labels}}}}')
+ALLOWED_ENV=$(docker inspect nanafox-router-formal-router --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -E '^(GOMEMLIMIT|GATEWAY_REQUEST_BODY_MEMORY_BUDGET_BYTES|TZ|GIN_MODE)=' || true)
 STATS_LINE=$(docker stats --no-stream --format '{{.MemUsage}}|{{.MemPerc}}|{{.CPUPerc}}' nanafox-router-formal-router)
 
 DB_USER=$(docker exec nanafox-router-formal-postgres sh -c 'printf "%s" "${POSTGRES_USER:-postgres}"')
@@ -93,18 +96,16 @@ SELECT json_build_object(
 SQL
 )
 
-python3 - "$DISK_FREE" "$STATS_LINE" "$CONTAINER_JSON" "$DB_JSON" <<'PY'
+python3 - "$DISK_FREE" "$STATS_LINE" "$CONTAINER_JSON" "$DB_JSON" "$ALLOWED_ENV" <<'PY'
 import json, sys
-disk_free, stats_line, c_raw, db_raw = sys.argv[1:5]
+disk_free, stats_line, c_raw, db_raw, env_raw = sys.argv[1:6]
 c = json.loads(c_raw)
 db = json.loads(db_raw.strip())
-allow_env = {"GOMEMLIMIT", "GATEWAY_REQUEST_BODY_MEMORY_BUDGET_BYTES", "TZ", "GIN_MODE"}
 env_map = {}
-for item in (c.get("Config", {}).get("Env") or []):
+for item in env_raw.splitlines():
     if "=" in item:
         k, v = item.split("=", 1)
-        if k in allow_env:
-            env_map[k] = v
+        env_map[k] = v
 labels = c.get("Config", {}).get("Labels") or {}
 out = {
     "disk_free": disk_free,
@@ -173,7 +174,7 @@ if os.path.isfile(base_path):
           f"balance {bdb['total_balance']} -> {pdb['total_balance']}, "
           f"orders {bdb['payment_orders']} -> {pdb['payment_orders']}")
 else:
-    print(f"[WARN] Baseline file not found at {base_path}; skipped pre/post DB comparison")
+    errors.append(f"Baseline file not found at {base_path}; run preflight before switching")
 
 if errors:
     for e in errors:
