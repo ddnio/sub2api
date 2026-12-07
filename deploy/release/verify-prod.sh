@@ -14,6 +14,7 @@ DB_NAME="sub2api"
 LOCAL_DIST="$REPO_ROOT/backend/internal/web/dist"
 BASELINE_FILE="/tmp/sub2api-prod-baseline.json"
 SKIP_JS_CHECK=0
+EXPECT_IMAGE=""
 ROUTER_URL="https://router.nanafox.com"
 STUDIO_URL="https://studio.nanafox.com"
 
@@ -21,7 +22,7 @@ usage() {
   cat <<'EOF'
 Usage:
   verify-prod.sh preflight [--host tmhhost] [--db sub2api] [--baseline /tmp/sub2api-prod-baseline.json]
-  verify-prod.sh post-switch [--host tmhhost] [--db sub2api] [--baseline /tmp/sub2api-prod-baseline.json] [--local-dist <path>] [--skip-js-check]
+  verify-prod.sh post-switch [--host tmhhost] [--db sub2api] [--baseline /tmp/sub2api-prod-baseline.json] --expect-image <sha256:...> [--local-dist <path>] [--skip-js-check]
 
 Modes:
   preflight     Read-only: runs check-router-production.py, prints disk/memory/allowlisted env/revision,
@@ -31,6 +32,7 @@ Modes:
                 checks error logs, checks public endpoints (200/401), verifies served entry JS filename
                 and SHA256 against --local-dist (default: backend/internal/web/dist), and compares
                 DB financial/row counts & pre-existing migration checksums against --baseline.
+                --expect-image is required: the running image must equal it and differ from the baseline.
 EOF
 }
 
@@ -41,6 +43,7 @@ while [[ $# -gt 0 ]]; do
     --local-dist) LOCAL_DIST="$2"; shift 2 ;;
     --baseline) BASELINE_FILE="$2"; shift 2 ;;
     --skip-js-check) SKIP_JS_CHECK=1; shift ;;
+    --expect-image) EXPECT_IMAGE="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown arg: $1" >&2; usage; exit 2 ;;
   esac
@@ -137,6 +140,10 @@ if [[ "$MODE" == "preflight" ]]; then
 fi
 
 # post-switch mode
+if [[ -z "$EXPECT_IMAGE" ]]; then
+  echo "[FAIL] post-switch requires --expect-image <candidate image ID>" >&2
+  exit 2
+fi
 echo "=== Production Post-Switch Verification ($SSH_HOST) ==="
 run_remote_check_script
 
@@ -148,7 +155,7 @@ collect_remote_snapshot_json "$POST_FILE"
 cat "$POST_FILE"
 
 echo "[3] Asserting container health & comparing against baseline ..."
-python3 - "$POST_FILE" "$BASELINE_FILE" <<'PY'
+python3 - "$POST_FILE" "$BASELINE_FILE" "$EXPECT_IMAGE" <<'PY'
 import json, os, sys
 post = json.load(open(sys.argv[1]))
 errors = []
@@ -159,6 +166,8 @@ if post.get("restarts", 1) != 0:
     errors.append(f"Router RestartCount={post.get('restarts')} (expected 0)")
 if post.get("oom_killed"):
     errors.append("Router OOMKilled=true")
+if post.get("image") != sys.argv[3]:
+    errors.append(f"Router image {post.get('image')} != expected {sys.argv[3]}")
 
 base_path = sys.argv[2]
 if os.path.isfile(base_path):
@@ -166,6 +175,10 @@ if os.path.isfile(base_path):
     pdb, bdb = post["db"], base["db"]
     if pdb["migrations_count"] < bdb["migrations_count"]:
         errors.append(f"migrations_count regressed: {bdb['migrations_count']} -> {pdb['migrations_count']}")
+    elif pdb["migrations_count"] == bdb["migrations_count"] and pdb.get("migrations_fingerprint") != bdb.get("migrations_fingerprint"):
+        errors.append("migrations_fingerprint changed with the same migration count (checksum or filename drift)")
+    if post.get("image") == base.get("image"):
+        errors.append("Router image is unchanged from the baseline; the switch did not happen")
     for k in ("active_users", "active_accounts", "active_groups", "active_api_keys", "payment_orders"):
         if pdb[k] < bdb[k]:
             errors.append(f"DB {k} decreased: {bdb[k]} -> {pdb[k]}")
