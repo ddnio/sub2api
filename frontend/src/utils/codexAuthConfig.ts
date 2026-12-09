@@ -56,9 +56,9 @@ export function buildOpenAICodexConfigToml(options: OpenAICodexConfigOptions): s
 model = "${model}"
 review_model = "${model}"
 web_search = "live"
-${reasoningEffortLine}disable_response_storage = true
-${localCatalogToml}network_access = "enabled"
-windows_wsl_setup_acknowledged = true
+${reasoningEffortLine}${localCatalogToml}
+[sandbox_workspace_write]
+network_access = true
 
 [model_providers.OpenAI]
 name = "OpenAI"
