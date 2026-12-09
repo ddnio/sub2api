@@ -84,7 +84,7 @@
 
 ### 回退
 
-- 应用回退：把 compose 文件里的 `image` 改回上一个 image ID，再执行同一条只重建命令。当前 Router image ID `sha256:991e6ce878002f3c10a39a0f7cfff7400a023f30b65f01adcec274ecdb0c83eb`（tag `sub2api:prod-v0.2.23-e0abbc300`），上一版（回退目标）`sha256:3d3dabb7070d06f77506f4829304ce6eacc5770f83f2d852020c8614b3c09b59`（tag `sub2api:prod-v0.2.23-7c965752b`，本次无数据库迁移，可直接回退），Studio `sha256:ce5d240d3cfa69a07272ba005b8817255ecbf730746569133067c567bc482f4a`。新主机上目前没有 v0.2.17 镜像；需要退到更旧版本时先从备份或旧机导出镜像。
+- 应用回退：把 compose 文件里的 `image` 改回上一个 image ID，再执行同一条只重建命令。当前 Router image ID `sha256:d8f2492face9d17155fff19bf1cbc3cc94701ff2be1ed37e4ad1732cf28aa76f`（tag `sub2api:prod-v0.2.27-698dd1bbd`，2026-12-09），上一版（回退目标）`sha256:d2cee1430301e0851f9c741c3755019b6e6c034aae59890b92b914f86c418311`（tag `sub2api:prod-v0.2.23-78e91807e`，本次无数据库迁移，可直接回退），Studio `sha256:ce5d240d3cfa69a07272ba005b8817255ecbf730746569133067c567bc482f4a`。新主机上目前没有 v0.2.17 镜像；需要退到更旧版本时先从备份或旧机导出镜像。
 - 只回退 compose 配置：2026-11-15 改限制前的原文件私有保存在 `/srv/nanafox-ops/window-20261115/compose.json.orig`。
 - 网关回退：先 `caddy validate` 再 `reload`；失败时恢复上一份 Caddyfile 再 reload。
 - 数据库：迁移后已有新写入，不能用旧快照覆盖生产库。v0.2.20 回退边界（新管理密钥/MCP 授权、按张计费、邮箱黑名单产生后禁止直接退旧镜像）见 [v0.2.20 发布记录](../ops/2026-11-08-router-v0.2.20-deployment.md)。
@@ -116,6 +116,7 @@
 
 ## 历史版本记录（不是当前状态）
 
+- 2026-12-09 v0.2.27（合并上游 v0.2.24～v0.2.27）：源码 `698dd1bbd7478949714182d21a032a07b83885ac`，镜像 tag `sub2api:prod-v0.2.27-698dd1bbd`，无数据库迁移（维持 333 项）。见 [2026-12-09 发布记录](../ops/2026-12-09-router-v0.2.27-deployment.md)。
 - 2026-11-20 v0.2.23 小版本（订单号不再暴露自增 ID）：源码 `adcf2f2f34ae9d67e99eec25d46061563b03b16c`，镜像 tag `sub2api:prod-v0.2.23-adcf2f2f3`，无数据库迁移（维持 333 项）。见 [2026-11-20 发布记录](../ops/2026-11-20-router-order-no-deployment.md)。
 - 2026-11-23 v0.2.23 小版本（新用户 /start 引导页）：源码 `5b911fe7c47b111276a729dc03f45d623a8b2d89`，镜像 tag `sub2api:prod-v0.2.23-5b911fe7c`，只改前端，无数据库迁移（维持 333 项）。见 [2026-11-23 发布记录](../ops/2026-11-23-router-start-onboarding-deployment.md)。
 - 2026-11-23 下午 v0.2.23 小版本（推广链接 ?use= 经注册后仍能在 /start 预选）：源码 `d6ea0a51c791428539099acf0cad8adbd28a8e4a`（PR #75），镜像 tag `sub2api:prod-v0.2.23-d6ea0a51c`，只改前端，无数据库迁移。发布做法、恢复点与验收同 [2026-11-23 发布记录](../ops/2026-11-23-router-start-onboarding-deployment.md)，补记见该文末尾。
