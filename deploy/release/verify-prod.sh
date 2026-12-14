@@ -12,7 +12,8 @@ shift || true
 SSH_HOST="tmhhost"
 DB_NAME="sub2api"
 LOCAL_DIST="$REPO_ROOT/backend/internal/web/dist"
-BASELINE_FILE="/tmp/sub2api-prod-baseline.json"
+BASELINE_FILE="${HOME}/.cache/sub2api-release/prod-baseline.json"
+MAX_BASELINE_AGE_HOURS=24
 SKIP_JS_CHECK=0
 EXPECT_IMAGE=""
 ROUTER_URL="https://router.nanafox.com"
@@ -21,8 +22,8 @@ STUDIO_URL="https://studio.nanafox.com"
 usage() {
   cat <<'EOF'
 Usage:
-  verify-prod.sh preflight [--host tmhhost] [--db sub2api] [--baseline /tmp/sub2api-prod-baseline.json]
-  verify-prod.sh post-switch [--host tmhhost] [--db sub2api] [--baseline /tmp/sub2api-prod-baseline.json] --expect-image <sha256:...> [--local-dist <path>] [--skip-js-check]
+  verify-prod.sh preflight [--host tmhhost] [--db sub2api] [--baseline ~/.cache/sub2api-release/prod-baseline.json]
+  verify-prod.sh post-switch [--host tmhhost] [--db sub2api] [--baseline ~/.cache/sub2api-release/prod-baseline.json] --expect-image <sha256:...> [--max-baseline-age-hours 24] [--local-dist <path>] [--skip-js-check]
 
 Modes:
   preflight     Read-only: runs check-router-production.py, prints disk/memory/allowlisted env/revision,
@@ -42,6 +43,7 @@ while [[ $# -gt 0 ]]; do
     --db) DB_NAME="$2"; shift 2 ;;
     --local-dist) LOCAL_DIST="$2"; shift 2 ;;
     --baseline) BASELINE_FILE="$2"; shift 2 ;;
+    --max-baseline-age-hours) MAX_BASELINE_AGE_HOURS="$2"; shift 2 ;;
     --skip-js-check) SKIP_JS_CHECK=1; shift ;;
     --expect-image) EXPECT_IMAGE="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -86,6 +88,7 @@ SELECT json_build_object(
   'migrations_count', (SELECT count(*) FROM schema_migrations),
   'last_migration', (SELECT max(filename) FROM schema_migrations),
   'migrations_fingerprint', (SELECT md5(string_agg(filename || ':' || coalesce(checksum, ''), E'\n' ORDER BY filename)) FROM schema_migrations),
+  'migrations_map', (SELECT coalesce(json_object_agg(filename, coalesce(checksum, '')), '{}'::json) FROM schema_migrations),
   'usage_logs_total', (SELECT pg_size_pretty(pg_total_relation_size('usage_logs'))),
   'usage_logs_heap', (SELECT pg_size_pretty(pg_relation_size('usage_logs'))),
   'usage_logs_est_rows', (SELECT reltuples::bigint FROM pg_class WHERE relname = 'usage_logs'),
@@ -100,7 +103,7 @@ SQL
 )
 
 python3 - "$DISK_FREE" "$STATS_LINE" "$CONTAINER_JSON" "$DB_JSON" "$ALLOWED_ENV" <<'PY'
-import json, sys
+import datetime, json, sys
 disk_free, stats_line, c_raw, db_raw, env_raw = sys.argv[1:6]
 c = json.loads(c_raw)
 db = json.loads(db_raw.strip())
@@ -111,6 +114,7 @@ for item in env_raw.splitlines():
         env_map[k] = v
 labels = c.get("Config", {}).get("Labels") or {}
 out = {
+    "collected_at_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "disk_free": disk_free,
     "image": c.get("Image"),
     "version_label": labels.get("org.opencontainers.image.version") or labels.get("version"),
@@ -133,6 +137,7 @@ if [[ "$MODE" == "preflight" ]]; then
   echo "=== Production Read-Only Preflight ($SSH_HOST) ==="
   run_remote_check_script
   echo "[2] Collecting read-only snapshot -> $BASELINE_FILE ..."
+  mkdir -p "$(dirname "$BASELINE_FILE")"
   collect_remote_snapshot_json "$BASELINE_FILE"
   cat "$BASELINE_FILE"
   echo "=== Preflight Complete (baseline saved to $BASELINE_FILE) ==="
@@ -155,10 +160,18 @@ collect_remote_snapshot_json "$POST_FILE"
 cat "$POST_FILE"
 
 echo "[3] Asserting container health & comparing against baseline ..."
-python3 - "$POST_FILE" "$BASELINE_FILE" "$EXPECT_IMAGE" <<'PY'
-import json, os, sys
+python3 - "$POST_FILE" "$BASELINE_FILE" "$EXPECT_IMAGE" "$MAX_BASELINE_AGE_HOURS" <<'PY'
+import datetime, decimal, json, math, os, sys
 post = json.load(open(sys.argv[1]))
 errors = []
+
+try:
+    max_age_hours = float(sys.argv[4])
+    if not math.isfinite(max_age_hours) or max_age_hours <= 0:
+        raise ValueError("non-positive or non-finite")
+except ValueError:
+    errors.append(f"Invalid --max-baseline-age-hours: {sys.argv[4]}")
+    max_age_hours = 24.0
 
 if not post.get("running"):
     errors.append("Router container is not running")
@@ -172,16 +185,54 @@ if post.get("image") != sys.argv[3]:
 base_path = sys.argv[2]
 if os.path.isfile(base_path):
     base = json.load(open(base_path))
+    ts_raw = base.get("collected_at_utc")
+    post_ts_raw = post.get("collected_at_utc")
+    if not ts_raw or not post_ts_raw:
+        errors.append(f"Baseline/post snapshot is missing collected_at_utc; re-run preflight right before switching")
+    else:
+        try:
+            collected_at = datetime.datetime.strptime(ts_raw, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+            post_at = datetime.datetime.strptime(post_ts_raw, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+            age_seconds = (post_at - collected_at).total_seconds()
+            age_hours = age_seconds / 3600.0
+            if age_seconds < 0:
+                errors.append(f"Baseline timestamp ({ts_raw}) is later than post-switch snapshot ({post_ts_raw}); re-run preflight")
+            elif age_hours > max_age_hours:
+                errors.append(f"Baseline file is stale ({age_hours:.1f}h > {max_age_hours:.1f}h); re-run preflight right before switching")
+        except ValueError:
+            errors.append(f"Snapshot collected_at_utc is invalid: base={ts_raw} post={post_ts_raw}")
     pdb, bdb = post["db"], base["db"]
     if pdb["migrations_count"] < bdb["migrations_count"]:
         errors.append(f"migrations_count regressed: {bdb['migrations_count']} -> {pdb['migrations_count']}")
     elif pdb["migrations_count"] == bdb["migrations_count"] and pdb.get("migrations_fingerprint") != bdb.get("migrations_fingerprint"):
         errors.append("migrations_fingerprint changed with the same migration count (checksum or filename drift)")
+
+    bmap, pmap = bdb.get("migrations_map"), pdb.get("migrations_map")
+    if isinstance(bmap, dict) and isinstance(pmap, dict):
+        for fname, bsum in bmap.items():
+            if fname not in pmap:
+                errors.append(f"Historical migration missing after switch: {fname}")
+            elif pmap[fname] != bsum:
+                errors.append(f"Historical migration checksum drifted for {fname}: {bsum} -> {pmap[fname]}")
+    elif pdb["migrations_count"] > bdb["migrations_count"]:
+        errors.append("migrations_map missing from baseline/post snapshot; cannot verify historical migrations across upgrade")
+
     if post.get("image") == base.get("image"):
         errors.append("Router image is unchanged from the baseline; the switch did not happen")
     for k in ("active_users", "active_accounts", "active_groups", "active_api_keys", "payment_orders"):
         if pdb[k] < bdb[k]:
             errors.append(f"DB {k} decreased: {bdb[k]} -> {pdb[k]}")
+
+    try:
+        b_bal = decimal.Decimal(str(bdb["total_balance"]))
+        p_bal = decimal.Decimal(str(pdb["total_balance"]))
+        if p_bal < 0:
+            errors.append(f"DB total_balance became negative: {p_bal}")
+        elif b_bal > 0 and p_bal == 0:
+            errors.append(f"DB total_balance dropped to zero from {b_bal}")
+    except (decimal.InvalidOperation, KeyError) as exc:
+        errors.append(f"Invalid total_balance value: {exc}")
+
     print(f"[INFO] Baseline diff: migrations {bdb['migrations_count']} -> {pdb['migrations_count']}, "
           f"users {bdb['active_users']} -> {pdb['active_users']}, "
           f"balance {bdb['total_balance']} -> {pdb['total_balance']}, "
@@ -197,7 +248,23 @@ print("[PASS] Container health (running=true, restarts=0, oom_killed=false) & DB
 PY
 
 echo "[4] Checking Router recent logs for fatal/panic/migration errors ..."
-ERR_COUNT=$(ssh "$SSH_HOST" "sudo -n docker logs --since 15m nanafox-router-formal-router 2>&1 | grep -ciE '\"level\"\\s*:\\s*\"(fatal|panic)\"|\\bpanic:|checksum mismatch|migration failed' || true")
+if ! ERR_COUNT=$(ssh "$SSH_HOST" 'sudo -n bash -s' <<'REMOTE_LOG_EOF'
+set -euo pipefail
+tmp_log="$(mktemp)"
+trap 'rm -f "$tmp_log"' EXIT
+if ! docker logs --since 15m nanafox-router-formal-router >"$tmp_log" 2>&1; then
+  exit 1
+fi
+grep -ciE '"level"\s*:\s*"(fatal|panic)"|\bpanic:|checksum mismatch|migration failed' "$tmp_log" || true
+REMOTE_LOG_EOF
+); then
+  echo "[FAIL] Failed to fetch/scan Router logs from $SSH_HOST (log content redacted)" >&2
+  exit 1
+fi
+if [[ ! "$ERR_COUNT" =~ ^[0-9]+$ ]]; then
+  echo "[FAIL] Unexpected error count output from remote log check: $ERR_COUNT" >&2
+  exit 1
+fi
 echo "Fatal/panic/migration error lines in last 15m: $ERR_COUNT"
 if [[ "$ERR_COUNT" != "0" ]]; then
   echo "[FAIL] Non-zero error lines in Router logs" >&2
@@ -207,19 +274,20 @@ echo "[PASS] 0 fatal/panic/migration error lines in last 15m"
 
 echo "[5] Checking public HTTP endpoints ..."
 check_http() {
-  local url="$1" expected="$2"
+  local url="$1" expected="$2" method="${3:-GET}"
   local code
-  code=$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' "$url")
+  code=$(curl -s --max-time 15 -X "$method" -o /dev/null -w '%{http_code}' "$url")
   if [[ "$code" == "$expected" ]]; then
-    echo "[PASS] $url -> $code"
+    echo "[PASS] $method $url -> $code"
   else
-    echo "[FAIL] $url -> $code (expected $expected)" >&2
+    echo "[FAIL] $method $url -> $code (expected $expected)" >&2
     exit 1
   fi
 }
 check_http "${ROUTER_URL}/health" "200"
 check_http "${ROUTER_URL}/" "200"
 check_http "${ROUTER_URL}/v1/models" "401"
+check_http "${ROUTER_URL}/internal/v1/studio-auth/login" "401" "POST"
 check_http "${STUDIO_URL}/health" "200"
 
 if (( SKIP_JS_CHECK == 0 )); then
