@@ -251,9 +251,13 @@ run_phase() {
 import json, sys
 d = json.load(sys.stdin)
 items = (d.get("data") or {}).get("items") or []
-matches = [x for x in items if x.get("notes") == "rehearsal-phase2-deduct" and abs(abs(float(x.get("value", 0))) - 10.50) < 1e-6]
-if len(matches) != 1:
-    sys.stderr.write("expected exactly 1 rehearsal-phase2-deduct entry of 10.50, got %d (items=%r)\n" % (len(matches), items))
+by_note = [x for x in items if x.get("notes") == "rehearsal-phase2-deduct"]
+if len(by_note) != 1:
+    sys.stderr.write("expected exactly 1 entry with notes=rehearsal-phase2-deduct, got %d\n" % len(by_note))
+    sys.exit(1)
+entry = by_note[0]
+if entry.get("type") != "admin_balance" or abs(float(entry.get("value", 0)) - (-10.50)) >= 1e-6:
+    sys.stderr.write("unexpected ledger entry: type=%r value=%r (want admin_balance, -10.50)\n" % (entry.get("type"), entry.get("value")))
     sys.exit(1)
 ' || { echo "FAIL [$phase_name]: balance-history ledger assertion failed" >&2; exit 1; }
   fi

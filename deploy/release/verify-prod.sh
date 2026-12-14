@@ -186,18 +186,21 @@ base_path = sys.argv[2]
 if os.path.isfile(base_path):
     base = json.load(open(base_path))
     ts_raw = base.get("collected_at_utc")
-    if not ts_raw:
-        errors.append(f"Baseline file {base_path} is missing collected_at_utc; re-run preflight right before switching")
+    post_ts_raw = post.get("collected_at_utc")
+    if not ts_raw or not post_ts_raw:
+        errors.append(f"Baseline/post snapshot is missing collected_at_utc; re-run preflight right before switching")
     else:
         try:
             collected_at = datetime.datetime.strptime(ts_raw, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
-            age_hours = (datetime.datetime.now(datetime.timezone.utc) - collected_at).total_seconds() / 3600.0
-            if age_hours < -0.1:
-                errors.append(f"Baseline timestamp is in the future ({ts_raw}); re-run preflight")
+            post_at = datetime.datetime.strptime(post_ts_raw, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+            age_seconds = (post_at - collected_at).total_seconds()
+            age_hours = age_seconds / 3600.0
+            if age_seconds < 0:
+                errors.append(f"Baseline timestamp ({ts_raw}) is later than post-switch snapshot ({post_ts_raw}); re-run preflight")
             elif age_hours > max_age_hours:
                 errors.append(f"Baseline file is stale ({age_hours:.1f}h > {max_age_hours:.1f}h); re-run preflight right before switching")
         except ValueError:
-            errors.append(f"Baseline collected_at_utc is invalid: {ts_raw}")
+            errors.append(f"Snapshot collected_at_utc is invalid: base={ts_raw} post={post_ts_raw}")
     pdb, bdb = post["db"], base["db"]
     if pdb["migrations_count"] < bdb["migrations_count"]:
         errors.append(f"migrations_count regressed: {bdb['migrations_count']} -> {pdb['migrations_count']}")
@@ -245,14 +248,23 @@ print("[PASS] Container health (running=true, restarts=0, oom_killed=false) & DB
 PY
 
 echo "[4] Checking Router recent logs for fatal/panic/migration errors ..."
-LOG_FILE="$(mktemp "/tmp/sub2api-prod-logs-XXXXXX.log")"
-trap 'rm -f "$POST_FILE" "$LOG_FILE"' EXIT
-if ! ssh "$SSH_HOST" "sudo -n docker logs --since 15m nanafox-router-formal-router" >"$LOG_FILE" 2>&1; then
-  echo "[FAIL] Failed to fetch Router logs from $SSH_HOST:" >&2
-  tail -n 20 "$LOG_FILE" >&2
+if ! ERR_COUNT=$(ssh "$SSH_HOST" 'sudo -n bash -s' <<'REMOTE_LOG_EOF'
+set -euo pipefail
+tmp_log="$(mktemp)"
+trap 'rm -f "$tmp_log"' EXIT
+if ! docker logs --since 15m nanafox-router-formal-router >"$tmp_log" 2>&1; then
   exit 1
 fi
-ERR_COUNT=$(grep -ciE '"level"\s*:\s*"(fatal|panic)"|\bpanic:|checksum mismatch|migration failed' "$LOG_FILE" || true)
+grep -ciE '"level"\s*:\s*"(fatal|panic)"|\bpanic:|checksum mismatch|migration failed' "$tmp_log" || true
+REMOTE_LOG_EOF
+); then
+  echo "[FAIL] Failed to fetch/scan Router logs from $SSH_HOST (log content redacted)" >&2
+  exit 1
+fi
+if [[ ! "$ERR_COUNT" =~ ^[0-9]+$ ]]; then
+  echo "[FAIL] Unexpected error count output from remote log check: $ERR_COUNT" >&2
+  exit 1
+fi
 echo "Fatal/panic/migration error lines in last 15m: $ERR_COUNT"
 if [[ "$ERR_COUNT" != "0" ]]; then
   echo "[FAIL] Non-zero error lines in Router logs" >&2
