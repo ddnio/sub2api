@@ -240,11 +240,22 @@ run_phase() {
 
   if [[ "$is_init" != "1" ]]; then
     expected_balance="112.95"
-    local hist_code
-    hist_code=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' \
+    local hist_body hist_code
+    hist_body=$(curl -s --max-time 10 -w '\n%{http_code}' \
       -H "Authorization: Bearer $token" \
       "http://127.0.0.1:${APP_PORT}/api/v1/admin/users/${seed_id}/balance-history?page=1&page_size=20")
+    hist_code="${hist_body##*$'\n'}"
+    hist_body="${hist_body%$'\n'*}"
     [[ "$hist_code" == "200" ]] || { echo "FAIL [$phase_name]: balance-history returned $hist_code (expected 200)" >&2; exit 1; }
+    printf '%s' "$hist_body" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+items = (d.get("data") or {}).get("items") or []
+matches = [x for x in items if x.get("notes") == "rehearsal-phase2-deduct" and abs(abs(float(x.get("value", 0))) - 10.50) < 1e-6]
+if len(matches) != 1:
+    sys.stderr.write("expected exactly 1 rehearsal-phase2-deduct entry of 10.50, got %d (items=%r)\n" % (len(matches), items))
+    sys.exit(1)
+' || { echo "FAIL [$phase_name]: balance-history ledger assertion failed" >&2; exit 1; }
   fi
 
   # Query migrations & seeded balance (both DB and API view)

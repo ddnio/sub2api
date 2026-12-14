@@ -88,6 +88,7 @@ SELECT json_build_object(
   'migrations_count', (SELECT count(*) FROM schema_migrations),
   'last_migration', (SELECT max(filename) FROM schema_migrations),
   'migrations_fingerprint', (SELECT md5(string_agg(filename || ':' || coalesce(checksum, ''), E'\n' ORDER BY filename)) FROM schema_migrations),
+  'migrations_map', (SELECT coalesce(json_object_agg(filename, coalesce(checksum, '')), '{}'::json) FROM schema_migrations),
   'usage_logs_total', (SELECT pg_size_pretty(pg_total_relation_size('usage_logs'))),
   'usage_logs_heap', (SELECT pg_size_pretty(pg_relation_size('usage_logs'))),
   'usage_logs_est_rows', (SELECT reltuples::bigint FROM pg_class WHERE relname = 'usage_logs'),
@@ -160,10 +161,17 @@ cat "$POST_FILE"
 
 echo "[3] Asserting container health & comparing against baseline ..."
 python3 - "$POST_FILE" "$BASELINE_FILE" "$EXPECT_IMAGE" "$MAX_BASELINE_AGE_HOURS" <<'PY'
-import datetime, json, os, sys
+import datetime, decimal, json, math, os, sys
 post = json.load(open(sys.argv[1]))
-max_age_hours = float(sys.argv[4])
 errors = []
+
+try:
+    max_age_hours = float(sys.argv[4])
+    if not math.isfinite(max_age_hours) or max_age_hours <= 0:
+        raise ValueError("non-positive or non-finite")
+except ValueError:
+    errors.append(f"Invalid --max-baseline-age-hours: {sys.argv[4]}")
+    max_age_hours = 24.0
 
 if not post.get("running"):
     errors.append("Router container is not running")
@@ -184,7 +192,9 @@ if os.path.isfile(base_path):
         try:
             collected_at = datetime.datetime.strptime(ts_raw, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
             age_hours = (datetime.datetime.now(datetime.timezone.utc) - collected_at).total_seconds() / 3600.0
-            if age_hours > max_age_hours:
+            if age_hours < -0.1:
+                errors.append(f"Baseline timestamp is in the future ({ts_raw}); re-run preflight")
+            elif age_hours > max_age_hours:
                 errors.append(f"Baseline file is stale ({age_hours:.1f}h > {max_age_hours:.1f}h); re-run preflight right before switching")
         except ValueError:
             errors.append(f"Baseline collected_at_utc is invalid: {ts_raw}")
@@ -193,11 +203,33 @@ if os.path.isfile(base_path):
         errors.append(f"migrations_count regressed: {bdb['migrations_count']} -> {pdb['migrations_count']}")
     elif pdb["migrations_count"] == bdb["migrations_count"] and pdb.get("migrations_fingerprint") != bdb.get("migrations_fingerprint"):
         errors.append("migrations_fingerprint changed with the same migration count (checksum or filename drift)")
+
+    bmap, pmap = bdb.get("migrations_map"), pdb.get("migrations_map")
+    if isinstance(bmap, dict) and isinstance(pmap, dict):
+        for fname, bsum in bmap.items():
+            if fname not in pmap:
+                errors.append(f"Historical migration missing after switch: {fname}")
+            elif pmap[fname] != bsum:
+                errors.append(f"Historical migration checksum drifted for {fname}: {bsum} -> {pmap[fname]}")
+    elif pdb["migrations_count"] > bdb["migrations_count"]:
+        errors.append("migrations_map missing from baseline/post snapshot; cannot verify historical migrations across upgrade")
+
     if post.get("image") == base.get("image"):
         errors.append("Router image is unchanged from the baseline; the switch did not happen")
     for k in ("active_users", "active_accounts", "active_groups", "active_api_keys", "payment_orders"):
         if pdb[k] < bdb[k]:
             errors.append(f"DB {k} decreased: {bdb[k]} -> {pdb[k]}")
+
+    try:
+        b_bal = decimal.Decimal(str(bdb["total_balance"]))
+        p_bal = decimal.Decimal(str(pdb["total_balance"]))
+        if p_bal < 0:
+            errors.append(f"DB total_balance became negative: {p_bal}")
+        elif b_bal > 0 and p_bal == 0:
+            errors.append(f"DB total_balance dropped to zero from {b_bal}")
+    except (decimal.InvalidOperation, KeyError) as exc:
+        errors.append(f"Invalid total_balance value: {exc}")
+
     print(f"[INFO] Baseline diff: migrations {bdb['migrations_count']} -> {pdb['migrations_count']}, "
           f"users {bdb['active_users']} -> {pdb['active_users']}, "
           f"balance {bdb['total_balance']} -> {pdb['total_balance']}, "
@@ -213,7 +245,14 @@ print("[PASS] Container health (running=true, restarts=0, oom_killed=false) & DB
 PY
 
 echo "[4] Checking Router recent logs for fatal/panic/migration errors ..."
-ERR_COUNT=$(ssh "$SSH_HOST" "sudo -n docker logs --since 15m nanafox-router-formal-router 2>&1 | grep -ciE '\"level\"\\s*:\\s*\"(fatal|panic)\"|\\bpanic:|checksum mismatch|migration failed' || true")
+LOG_FILE="$(mktemp "/tmp/sub2api-prod-logs-XXXXXX.log")"
+trap 'rm -f "$POST_FILE" "$LOG_FILE"' EXIT
+if ! ssh "$SSH_HOST" "sudo -n docker logs --since 15m nanafox-router-formal-router" >"$LOG_FILE" 2>&1; then
+  echo "[FAIL] Failed to fetch Router logs from $SSH_HOST:" >&2
+  tail -n 20 "$LOG_FILE" >&2
+  exit 1
+fi
+ERR_COUNT=$(grep -ciE '"level"\s*:\s*"(fatal|panic)"|\bpanic:|checksum mismatch|migration failed' "$LOG_FILE" || true)
 echo "Fatal/panic/migration error lines in last 15m: $ERR_COUNT"
 if [[ "$ERR_COUNT" != "0" ]]; then
   echo "[FAIL] Non-zero error lines in Router logs" >&2
@@ -223,19 +262,20 @@ echo "[PASS] 0 fatal/panic/migration error lines in last 15m"
 
 echo "[5] Checking public HTTP endpoints ..."
 check_http() {
-  local url="$1" expected="$2"
+  local url="$1" expected="$2" method="${3:-GET}"
   local code
-  code=$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' "$url")
+  code=$(curl -s --max-time 15 -X "$method" -o /dev/null -w '%{http_code}' "$url")
   if [[ "$code" == "$expected" ]]; then
-    echo "[PASS] $url -> $code"
+    echo "[PASS] $method $url -> $code"
   else
-    echo "[FAIL] $url -> $code (expected $expected)" >&2
+    echo "[FAIL] $method $url -> $code (expected $expected)" >&2
     exit 1
   fi
 }
 check_http "${ROUTER_URL}/health" "200"
 check_http "${ROUTER_URL}/" "200"
 check_http "${ROUTER_URL}/v1/models" "401"
+check_http "${ROUTER_URL}/internal/v1/studio-auth/login" "401" "POST"
 check_http "${STUDIO_URL}/health" "200"
 
 if (( SKIP_JS_CHECK == 0 )); then

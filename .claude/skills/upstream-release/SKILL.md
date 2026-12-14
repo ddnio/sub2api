@@ -63,14 +63,14 @@ git merge --no-commit --no-ff vX.Y.Z
 bash deploy/release/verify-prod.sh preflight --host tmhhost
 ```
 - 从输出中的 `revision_label` 取得**生产当前实际运行的 commit SHA**（不要假设 `origin/main` 等于生产，合并 `main` 不会自动发布）。
-- 脚本会自动保存基线 JSON 到 `/tmp/sub2api-prod-baseline.json`，把真实输出的磁盘、内存预算（`GATEWAY_REQUEST_BODY_MEMORY_BUDGET_BYTES`）、`usage_logs` 体量、当前迁移数与财务基线直接写入 `docs/plans/YYYY-MM-DD-upstream-vX.Y.Z-execution.md`（禁止手抄）。
+- 脚本会自动保存基线 JSON 到 `~/.cache/sub2api-release/prod-baseline.json`，把真实输出的磁盘、内存预算（`GATEWAY_REQUEST_BODY_MEMORY_BUDGET_BYTES`）、`usage_logs` 体量、当前迁移数与财务基线直接写入 `docs/plans/YYYY-MM-DD-upstream-vX.Y.Z-execution.md`（禁止手抄）。
 
 ### 6. 本地四轮回滚演练（零生产影响）
 用上一步拿到的生产实际 commit SHA 作为 `--old-ref`：
 ```bash
 bash deploy/release/rehearse-rollback.sh --old-ref <prod-revision-sha>
 ```
-自动完成 `旧版 AUTO_SETUP 建库+种数据 -> 新版升级 -> 旧版重开升级后的库 -> 新版再启动`，并校验健康检查、401 鉴权、后台合规确认 + 4 个管理接口 200、迁移数、测试余额 `123.45` 不变、0 fatal 日志。
+自动完成 `旧版 AUTO_SETUP 建库+种数据 -> 新版升级并扣减余额 -> 旧版重开升级后的库 -> 新版再启动`，并校验健康检查、401 鉴权、后台合规确认 + 5 个管理接口 200、迁移数、测试余额 `123.45 -> 112.95` 及扣款流水在回滚前后一致、0 fatal 日志。
 
 ### 7. 独立外部审查（给完整工作区上下文，不喂残片）
 - 推送 `release/vX.Y.Z` 后，交给独立审查 Agent（如 Codex / agy / Claude）**直接在该 worktree 内读取完整文件**进行只读审查，限定审查范围为：
