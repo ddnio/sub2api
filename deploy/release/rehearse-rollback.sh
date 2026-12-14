@@ -257,7 +257,7 @@ run_phase() {
 
   api_balance=$(curl -fsS --max-time 10 -H "Authorization: Bearer $token" \
     "http://127.0.0.1:${APP_PORT}/api/v1/admin/users/${seed_id}" \
-    | python3 -c 'import json,sys; d=json.load(sys.stdin); print(f"{float((d.get(\"data\") or {}).get(\"balance\", -1)):.2f}")')
+    | python3 -c 'import json,sys; d=json.load(sys.stdin); print("%.2f" % float((d.get("data") or {}).get("balance", -1)))')
   [[ "$api_balance" == "$expected_balance" ]] || { echo "FAIL [$phase_name]: API seed balance=$api_balance (expected $expected_balance)" >&2; exit 1; }
 
   # Stop server gracefully
