@@ -87,7 +87,7 @@ bash deploy/release/rehearse-rollback.sh --old-ref <prod-revision-sha>
 
 获得用户明确部署授权后，按顺序完成：
 
-1. **发布前恢复点**：确认 NAS 最新完整备份正常，并在服务器私有目录 `/home/nio/releases/router-vX.Y.Z-YYYYMMDD/`（权限 `700`）留存 `pg_dump -Fc`、原 `compose.json` 与数据基线。
+1. **发布前恢复点与现跑预检**：先当场重跑 `bash deploy/release/verify-prod.sh preflight --host tmhhost` 刷新基线（基线超过 24 小时会被 post-switch 拒绝）；确认 NAS 最新完整备份正常，并在服务器私有目录 `/home/nio/releases/router-vX.Y.Z-YYYYMMDD/`（权限 `700`）留存 `pg_dump -Fc`、原 `compose.json` 与数据基线。
 2. **构建镜像与切换**：
    - 从干净的 `release/vX.Y.Z` 提交构建前端（输出到 `backend/internal/web/dist`）与 `linux/amd64` 二进制（`CGO=0`、`-tags embed`），记录二进制 SHA256；
    - 按现有方式制作生产镜像（如上游 Dockerfile 运行层无变化，可以当前生产镜像为底，仅替换 `/app/sub2api` 与 `/app/resources` 并更新 `version`/`revision` 标签，上传构建上下文校验 SHA256 后在主机 `docker build --pull=false`；若运行层有变则按完整 Dockerfile 构建）；
@@ -95,7 +95,7 @@ bash deploy/release/rehearse-rollback.sh --old-ref <prod-revision-sha>
    - 更新 `/srv/nanafox-router-formal/compose.json` 的 Router 镜像 ID（diff 仅此一行），执行 `--no-deps --force-recreate router`（不碰 Studio / PG / Redis / Caddy）。
 3. **切换后自动验收**：
    ```bash
-   bash deploy/release/verify-prod.sh post-switch --host tmhhost
+   bash deploy/release/verify-prod.sh post-switch --host tmhhost --expect-image <新镜像 ID>
    ```
    自动校验 `check-router-production.py`、容器 `running=true` / `restarts=0` / `oom_killed=false`、近 15 分钟 0 fatal 日志、前后 DB 基线无回退、公网域名 200/401、以及线上首页入口 JS 文件名与 SHA256 与本机 `backend/internal/web/dist` 逐字节一致；随后抽查自然流量计费与微信支付路由。
 4. **回滚预案（任一异常立即执行）**：
@@ -103,7 +103,7 @@ bash deploy/release/rehearse-rollback.sh --old-ref <prod-revision-sha>
    - **回滚操作**：将 `/srv/nanafox-router-formal/compose.json` 里的 image 改回旧镜像 ID（旧镜像保留在宿主机上），再次执行同一条 `--no-deps --force-recreate router`。
    - **关键红线**：**回退后严禁还原旧数据库备份**（已通过本地回滚演练证实旧版可直接运行在升级后的库上，还原旧库会覆盖切换期间的新写入数据）。
 5. **代码与文档收尾**：
-   - 将 `release/vX.Y.Z` 合并进 `main` 并推送；
+   - 将 `release/vX.Y.Z` 开 PR 合并进 `main`（**等待 GitHub Actions CI 全绿后再合**）并推送；
    - 写发布记录 `docs/ops/YYYY-MM-DD-router-vX.Y.Z-deployment.md` 并更新 `docs/engineering/deployment.md`；
    - 同步更新 `CLAUDE.md` 中「上次同步」的版本与日期；
    - 在 `nanafox-ops` 提交并合并 `tmhhost/router/compose.json` 镜像 ID 变更 PR。

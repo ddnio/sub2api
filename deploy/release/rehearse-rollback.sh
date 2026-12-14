@@ -206,8 +206,8 @@ run_phase() {
     -d "{\"phrase\":\"${COMPLIANCE_PHRASE}\",\"language\":\"en\"}" \
     "http://127.0.0.1:${APP_PORT}/api/v1/admin/compliance/accept" || true
 
-  # Verify core admin endpoints return 200
-  for ep in "/api/v1/admin/groups?page=1&page_size=20" "/api/v1/admin/users?page=1&page_size=20" "/api/v1/admin/accounts?page=1&page_size=20" "/api/v1/admin/settings"; do
+  # Verify core admin endpoints (including payment orders) return 200
+  for ep in "/api/v1/admin/groups?page=1&page_size=20" "/api/v1/admin/users?page=1&page_size=20" "/api/v1/admin/accounts?page=1&page_size=20" "/api/v1/admin/settings" "/api/v1/admin/payment/orders?page=1&page_size=20"; do
     local code
     code=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" "http://127.0.0.1:${APP_PORT}${ep}")
     [[ "$code" == "200" ]] || { echo "FAIL [$phase_name]: $ep returned $code (expected 200)" >&2; exit 1; }
@@ -221,13 +221,44 @@ run_phase() {
        ON CONFLICT (email) WHERE deleted_at IS NULL DO NOTHING;" >/dev/null
   fi
 
-  # Query migrations & seeded balance
-  local mig_info balance fatal_cnt
+  local seed_id expected_balance="123.45"
+  seed_id=$(docker exec "$PG_CONTAINER" psql -U sub2api -d sub2api -tAc \
+    "SELECT id FROM users WHERE email='seed@rehearsal.local' AND deleted_at IS NULL;")
+  [[ -n "$seed_id" ]] || { echo "FAIL [$phase_name]: seed user not found" >&2; exit 1; }
+
+  # On phase 2 (new upgrade), perform a real balance deduction through the new binary API
+  # so phases 3 (old rollback) and 4 (new restart) verify ledger consistency across versions.
+  if [[ "$phase_name" == "2-new-upgrade" ]]; then
+    local deduct_code
+    deduct_code=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' -X POST \
+      -H "Authorization: Bearer $token" \
+      -H 'Content-Type: application/json' \
+      -d '{"balance":10.50,"operation":"subtract","notes":"rehearsal-phase2-deduct"}' \
+      "http://127.0.0.1:${APP_PORT}/api/v1/admin/users/${seed_id}/balance")
+    [[ "$deduct_code" == "200" ]] || { echo "FAIL [$phase_name]: balance deduction returned $deduct_code (expected 200)" >&2; exit 1; }
+  fi
+
+  if [[ "$is_init" != "1" ]]; then
+    expected_balance="112.95"
+    local hist_code
+    hist_code=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' \
+      -H "Authorization: Bearer $token" \
+      "http://127.0.0.1:${APP_PORT}/api/v1/admin/users/${seed_id}/balance-history?page=1&page_size=20")
+    [[ "$hist_code" == "200" ]] || { echo "FAIL [$phase_name]: balance-history returned $hist_code (expected 200)" >&2; exit 1; }
+  fi
+
+  # Query migrations & seeded balance (both DB and API view)
+  local mig_info balance api_balance fatal_cnt
   mig_info=$(docker exec "$PG_CONTAINER" psql -U sub2api -d sub2api -tAc \
     "SELECT count(*) || ' (' || max(filename) || ')' FROM schema_migrations;")
   balance=$(docker exec "$PG_CONTAINER" psql -U sub2api -d sub2api -tAc \
-    "SELECT balance::numeric(10,2) FROM users WHERE email='seed@rehearsal.local' AND deleted_at IS NULL;")
-  [[ "$balance" == "123.45" ]] || { echo "FAIL [$phase_name]: seed balance=$balance (expected 123.45)" >&2; exit 1; }
+    "SELECT balance::numeric(10,2) FROM users WHERE id=${seed_id};")
+  [[ "$balance" == "$expected_balance" ]] || { echo "FAIL [$phase_name]: DB seed balance=$balance (expected $expected_balance)" >&2; exit 1; }
+
+  api_balance=$(curl -fsS --max-time 10 -H "Authorization: Bearer $token" \
+    "http://127.0.0.1:${APP_PORT}/api/v1/admin/users/${seed_id}" \
+    | python3 -c 'import json,sys; d=json.load(sys.stdin); print(f"{float((d.get(\"data\") or {}).get(\"balance\", -1)):.2f}")')
+  [[ "$api_balance" == "$expected_balance" ]] || { echo "FAIL [$phase_name]: API seed balance=$api_balance (expected $expected_balance)" >&2; exit 1; }
 
   # Stop server gracefully
   kill "$APP_PID" 2>/dev/null || true
@@ -237,7 +268,7 @@ run_phase() {
   fatal_cnt=$(grep -ciE '"level"\s*:\s*"(fatal|panic)"|\bpanic:|checksum mismatch|migration failed' "$log_file" || true)
   [[ "$fatal_cnt" == "0" ]] || { echo "FAIL [$phase_name]: found $fatal_cnt fatal/panic lines in $log_file" >&2; exit 1; }
 
-  printf '| %s | 200 | 401 | 200x4 | %s | %s | 0 |\n' "$phase_name" "$mig_info" "$balance" >> "$TMP_DIR/summary.md"
+  printf '| %s | 200 | 401 | 200x5 | %s | %s | 0 |\n' "$phase_name" "$mig_info" "$balance" >> "$TMP_DIR/summary.md"
 }
 
 cat > "$TMP_DIR/summary.md" <<'EOF'

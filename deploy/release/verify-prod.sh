@@ -12,7 +12,8 @@ shift || true
 SSH_HOST="tmhhost"
 DB_NAME="sub2api"
 LOCAL_DIST="$REPO_ROOT/backend/internal/web/dist"
-BASELINE_FILE="/tmp/sub2api-prod-baseline.json"
+BASELINE_FILE="${HOME}/.cache/sub2api-release/prod-baseline.json"
+MAX_BASELINE_AGE_HOURS=24
 SKIP_JS_CHECK=0
 EXPECT_IMAGE=""
 ROUTER_URL="https://router.nanafox.com"
@@ -21,8 +22,8 @@ STUDIO_URL="https://studio.nanafox.com"
 usage() {
   cat <<'EOF'
 Usage:
-  verify-prod.sh preflight [--host tmhhost] [--db sub2api] [--baseline /tmp/sub2api-prod-baseline.json]
-  verify-prod.sh post-switch [--host tmhhost] [--db sub2api] [--baseline /tmp/sub2api-prod-baseline.json] --expect-image <sha256:...> [--local-dist <path>] [--skip-js-check]
+  verify-prod.sh preflight [--host tmhhost] [--db sub2api] [--baseline ~/.cache/sub2api-release/prod-baseline.json]
+  verify-prod.sh post-switch [--host tmhhost] [--db sub2api] [--baseline ~/.cache/sub2api-release/prod-baseline.json] --expect-image <sha256:...> [--max-baseline-age-hours 24] [--local-dist <path>] [--skip-js-check]
 
 Modes:
   preflight     Read-only: runs check-router-production.py, prints disk/memory/allowlisted env/revision,
@@ -42,6 +43,7 @@ while [[ $# -gt 0 ]]; do
     --db) DB_NAME="$2"; shift 2 ;;
     --local-dist) LOCAL_DIST="$2"; shift 2 ;;
     --baseline) BASELINE_FILE="$2"; shift 2 ;;
+    --max-baseline-age-hours) MAX_BASELINE_AGE_HOURS="$2"; shift 2 ;;
     --skip-js-check) SKIP_JS_CHECK=1; shift ;;
     --expect-image) EXPECT_IMAGE="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -100,7 +102,7 @@ SQL
 )
 
 python3 - "$DISK_FREE" "$STATS_LINE" "$CONTAINER_JSON" "$DB_JSON" "$ALLOWED_ENV" <<'PY'
-import json, sys
+import datetime, json, sys
 disk_free, stats_line, c_raw, db_raw, env_raw = sys.argv[1:6]
 c = json.loads(c_raw)
 db = json.loads(db_raw.strip())
@@ -111,6 +113,7 @@ for item in env_raw.splitlines():
         env_map[k] = v
 labels = c.get("Config", {}).get("Labels") or {}
 out = {
+    "collected_at_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "disk_free": disk_free,
     "image": c.get("Image"),
     "version_label": labels.get("org.opencontainers.image.version") or labels.get("version"),
@@ -133,6 +136,7 @@ if [[ "$MODE" == "preflight" ]]; then
   echo "=== Production Read-Only Preflight ($SSH_HOST) ==="
   run_remote_check_script
   echo "[2] Collecting read-only snapshot -> $BASELINE_FILE ..."
+  mkdir -p "$(dirname "$BASELINE_FILE")"
   collect_remote_snapshot_json "$BASELINE_FILE"
   cat "$BASELINE_FILE"
   echo "=== Preflight Complete (baseline saved to $BASELINE_FILE) ==="
@@ -155,9 +159,10 @@ collect_remote_snapshot_json "$POST_FILE"
 cat "$POST_FILE"
 
 echo "[3] Asserting container health & comparing against baseline ..."
-python3 - "$POST_FILE" "$BASELINE_FILE" "$EXPECT_IMAGE" <<'PY'
-import json, os, sys
+python3 - "$POST_FILE" "$BASELINE_FILE" "$EXPECT_IMAGE" "$MAX_BASELINE_AGE_HOURS" <<'PY'
+import datetime, json, os, sys
 post = json.load(open(sys.argv[1]))
+max_age_hours = float(sys.argv[4])
 errors = []
 
 if not post.get("running"):
@@ -172,6 +177,17 @@ if post.get("image") != sys.argv[3]:
 base_path = sys.argv[2]
 if os.path.isfile(base_path):
     base = json.load(open(base_path))
+    ts_raw = base.get("collected_at_utc")
+    if not ts_raw:
+        errors.append(f"Baseline file {base_path} is missing collected_at_utc; re-run preflight right before switching")
+    else:
+        try:
+            collected_at = datetime.datetime.strptime(ts_raw, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+            age_hours = (datetime.datetime.now(datetime.timezone.utc) - collected_at).total_seconds() / 3600.0
+            if age_hours > max_age_hours:
+                errors.append(f"Baseline file is stale ({age_hours:.1f}h > {max_age_hours:.1f}h); re-run preflight right before switching")
+        except ValueError:
+            errors.append(f"Baseline collected_at_utc is invalid: {ts_raw}")
     pdb, bdb = post["db"], base["db"]
     if pdb["migrations_count"] < bdb["migrations_count"]:
         errors.append(f"migrations_count regressed: {bdb['migrations_count']} -> {pdb['migrations_count']}")
