@@ -84,7 +84,7 @@
 
 ### 回退
 
-- 应用回退：把 compose 文件里的 `image` 改回上一个 image ID，再执行同一条只重建命令。当前 Router image ID `sha256:d8f2492face9d17155fff19bf1cbc3cc94701ff2be1ed37e4ad1732cf28aa76f`（tag `sub2api:prod-v0.2.27-698dd1bbd`，2026-12-09），上一版（回退目标）`sha256:d2cee1430301e0851f9c741c3755019b6e6c034aae59890b92b914f86c418311`（tag `sub2api:prod-v0.2.23-78e91807e`，本次无数据库迁移，可直接回退），Studio `sha256:ce5d240d3cfa69a07272ba005b8817255ecbf730746569133067c567bc482f4a`。新主机上目前没有 v0.2.17 镜像；需要退到更旧版本时先从备份或旧机导出镜像。
+- 应用回退：把 compose 文件里的 `image` 改回上一个 image ID，再执行同一条只重建命令。当前 Router image ID `sha256:cea8cac3a80c66a05dbe77a523e62540023d325566f0ce0608745d7daf8a5e7c`（tag `sub2api:prod-v0.2.29-395dcfdf1`，2026-12-14），上一版（回退目标）`sha256:d8f2492face9d17155fff19bf1cbc3cc94701ff2be1ed37e4ad1732cf28aa76f`（tag `sub2api:prod-v0.2.27-698dd1bbd`，2026-12-09；279 迁移仅放宽监控表 CHECK 约束，已通过本地回滚演练，可直接回退且严禁还原旧库），Studio `sha256:ce5d240d3cfa69a07272ba005b8817255ecbf730746569133067c567bc482f4a`。新主机上目前没有 v0.2.17 镜像；需要退到更旧版本时先从备份或旧机导出镜像。
 - 只回退 compose 配置：2026-11-15 改限制前的原文件私有保存在 `/srv/nanafox-ops/window-20261115/compose.json.orig`。
 - 网关回退：先 `caddy validate` 再 `reload`；失败时恢复上一份 Caddyfile 再 reload。
 - 数据库：迁移后已有新写入，不能用旧快照覆盖生产库。v0.2.20 回退边界（新管理密钥/MCP 授权、按张计费、邮箱黑名单产生后禁止直接退旧镜像）见 [v0.2.20 发布记录](../ops/2026-11-08-router-v0.2.20-deployment.md)。
