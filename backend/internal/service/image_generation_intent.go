@@ -561,3 +561,21 @@ func openAIJSONString(value gjson.Result) string {
 	}
 	return strings.TrimSpace(value.String())
 }
+
+// OpenAIRequests8K checks all declared image tools, including later entries
+// that would be missed by the first-tool billing resolver.
+func OpenAIRequests8K(body []byte) bool {
+	fields := gjson.GetManyBytes(body, "size", "tools")
+	if Is8KImageSize(fields[0].String()) {
+		return true
+	}
+	if !fields[1].IsArray() {
+		return false
+	}
+	blocked := false
+	fields[1].ForEach(func(_, tool gjson.Result) bool {
+		blocked = openAIJSONString(tool.Get("type")) == "image_generation" && Is8KImageSize(tool.Get("size").String())
+		return !blocked
+	})
+	return blocked
+}

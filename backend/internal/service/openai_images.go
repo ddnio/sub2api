@@ -260,6 +260,9 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 	}
 
 	applyOpenAIImagesDefaults(req)
+	if s != nil && s.cfg != nil && s.cfg.Gateway.DisableImage8K && Is8KImageSize(req.Size) {
+		return nil, errors.New("8K image generation is not enabled")
+	}
 	// Composite middleware preserves multipart bodies, including their public
 	// alias. Validate and forward the resolved model without altering uploads.
 	if platform, _ := ResolvedTargetPlatformFromContext(c.Request.Context()); platform == PlatformOpenAI {
@@ -648,6 +651,9 @@ func validateOpenAIImagesModel(model string) error {
 // drives native Responses tool conversion, pricing and rate-limit policy.
 func isGeminiCompatibleImageModel(model string) bool {
 	model = strings.ToLower(strings.TrimSpace(model))
+	if model == "gemini-nano-banana-3" || strings.HasPrefix(model, "gemini-nano-banana-3-") {
+		return true
+	}
 	return strings.HasPrefix(model, "gemini-") &&
 		(strings.HasSuffix(model, "-image") || strings.Contains(model, "-image-"))
 }
