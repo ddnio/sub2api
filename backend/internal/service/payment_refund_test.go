@@ -218,6 +218,8 @@ func TestExecuteEasyPayRefundSuccessCode(t *testing.T) {
 		wantSuccess                        bool
 	}{
 		{name: "zero success full", configuredCode: "0", responseCode: "0", amount: 100, wantSuccess: true},
+		{name: "one cent below full", configuredCode: "0", responseCode: "0", amount: 99.99, wantSuccess: true},
+		{name: "one cent above full", configuredCode: "0", responseCode: "0", amount: 100.01},
 		{name: "zero success partial", configuredCode: "0", responseCode: "0", amount: 40, wantSuccess: true},
 		{name: "default one success", responseCode: "1", amount: 100, wantSuccess: true},
 		{name: "default zero failure", responseCode: "0", amount: 100},
@@ -230,6 +232,9 @@ func TestExecuteEasyPayRefundSuccessCode(t *testing.T) {
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
+				if got := r.FormValue("money"); got != fmt.Sprintf("%.2f", tc.amount) {
+					t.Errorf("gateway refund %s, want %.2f", got, tc.amount)
+				}
 				if r.URL.Path != "/api.php" || r.URL.Query().Get("act") != "refund" || r.FormValue("out_trade_no") != "refund_protocol_order" {
 					t.Errorf("unexpected refund request: %s", r.URL)
 					w.WriteHeader(http.StatusBadRequest)
@@ -277,6 +282,13 @@ func TestExecuteEasyPayRefundSuccessCode(t *testing.T) {
 				},
 			}}
 			plan, early, err := svc.PrepareRefund(ctx, order.ID, tc.amount, "protocol regression", false, true)
+			if tc.amount > order.Amount {
+				require.ErrorContains(t, err, "refund amount exceeds recharge")
+				require.Nil(t, plan)
+				require.Zero(t, calls.Load())
+				require.Equal(t, 200.0, balance)
+				return
+			}
 			require.NoError(t, err)
 			require.Nil(t, early)
 			result, err := svc.ExecuteRefund(ctx, plan)
@@ -623,6 +635,8 @@ func TestQueryAndFinalizeRefundPassesPendingAuditTimeToProvider(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 	order := createPendingRefundOrderForTest(t, ctx, client, "query-requested-at")
+	_, err := order.Update().SetPayAmount(102).SetRefundAmount(50).Save(ctx)
+	require.NoError(t, err)
 	pendingAudit, err := client.PaymentAuditLog.Query().
 		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_PENDING")).
 		Only(ctx)
@@ -636,6 +650,7 @@ func TestQueryAndFinalizeRefundPassesPendingAuditTimeToProvider(t *testing.T) {
 	_, err = svc.QueryAndFinalizeRefund(ctx, order.ID)
 	require.NoError(t, err)
 	require.Equal(t, "rf_test", prov.lastQuery.RefundID)
+	require.Equal(t, "51.00", prov.lastQuery.Amount)
 	require.True(t, pendingAudit.CreatedAt.Equal(prov.lastQuery.RequestedAt), "RequestedAt = %v, want %v", prov.lastQuery.RequestedAt, pendingAudit.CreatedAt)
 }
 

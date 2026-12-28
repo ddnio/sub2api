@@ -12,7 +12,7 @@
 
 | 服务 | 域名 | 容器与宿主机回环端口 | 数据/配置 |
 |---|---|---|---|
-| Router v0.2.23 | router.nanafox.com | nanafox-router-formal-router，127.0.0.1:18083 → 8080 | 卷 nanafox-router-formal_routerdata |
+| Router v0.2.33 | router.nanafox.com | nanafox-router-formal-router，127.0.0.1:18083 → 8080 | 卷 nanafox-router-formal_routerdata |
 | Router PostgreSQL 18 | 仅内部网络 | nanafox-router-formal-postgres（网络别名 fx-production-postgres） | 卷 nanafox-router-formal_pgdata |
 | Router Redis 8 | 仅内部网络 | nanafox-router-formal-redis（网络别名 fx-production-redis） | 卷 nanafox-router-formal_redisdata |
 | Studio | studio.nanafox.com | nanafox-studio-formal-app，127.0.0.1:18790 → 8788 | 卷 nanafox-studio-formal-data-20261110T021929Z |
@@ -84,7 +84,7 @@
 
 ### 回退
 
-- 应用回退：把 compose 文件里的 `image` 改回上一个 image ID，再执行同一条只重建命令。当前 Router image ID `sha256:cea8cac3a80c66a05dbe77a523e62540023d325566f0ce0608745d7daf8a5e7c`（tag `sub2api:prod-v0.2.29-395dcfdf1`，2026-12-14），上一版（回退目标）`sha256:d8f2492face9d17155fff19bf1cbc3cc94701ff2be1ed37e4ad1732cf28aa76f`（tag `sub2api:prod-v0.2.27-698dd1bbd`，2026-12-09；279 迁移仅放宽监控表 CHECK 约束，已通过本地回滚演练，可直接回退且严禁还原旧库），Studio `sha256:ce5d240d3cfa69a07272ba005b8817255ecbf730746569133067c567bc482f4a`。新主机上目前没有 v0.2.17 镜像；需要退到更旧版本时先从备份或旧机导出镜像。
+- 应用回退：把 compose 文件里的 `image` 改回上一个 image ID，再执行同一条只重建命令。当前 Router image ID `sha256:da588ad481cf34dc7371cf9960fec50eed1a2914c2f8a651fb34076824d4088e`（tag `sub2api:prod-v0.2.33-8e4c6e53a`，2026-12-27），上一版（回退目标）`sha256:cea8cac3a80c66a05dbe77a523e62540023d325566f0ce0608745d7daf8a5e7c`（tag `sub2api:prod-v0.2.29-395dcfdf1`，2026-12-14）。迁移 280、281 增加可空价格列并放宽尺寸约束，旧版已在升级库通过回退演练。回退时保留新写入，严禁还原旧库。Studio `sha256:ce5d240d3cfa69a07272ba005b8817255ecbf730746569133067c567bc482f4a`。新主机上目前没有 v0.2.17 镜像；需要退到更旧版本时先从备份或旧机导出镜像。
 - 只回退 compose 配置：2026-11-15 改限制前的原文件私有保存在 `/srv/nanafox-ops/window-20261115/compose.json.orig`。
 - 网关回退：先 `caddy validate` 再 `reload`；失败时恢复上一份 Caddyfile 再 reload。
 - 数据库：迁移后已有新写入，不能用旧快照覆盖生产库。v0.2.20 回退边界（新管理密钥/MCP 授权、按张计费、邮箱黑名单产生后禁止直接退旧镜像）见 [v0.2.20 发布记录](../ops/2026-11-08-router-v0.2.20-deployment.md)。
@@ -116,6 +116,8 @@
 
 ## 历史版本记录（不是当前状态）
 
+- 2026-12-27 v0.2.33（合并上游 v0.2.30～v0.2.33），构建提交 `8e4c6e53a`，迁移从 334 增至 336 条。见 [发布记录](../ops/2026-12-27-router-v0.2.33-deployment.md)。
+- 2026-12-14 v0.2.29，构建提交 `395dcfdf1`，迁移增至 334 条。见 [发布记录](../ops/2026-12-14-router-v0.2.29-deployment.md)。
 - 2026-12-09 v0.2.27（合并上游 v0.2.24～v0.2.27）：源码 `698dd1bbd7478949714182d21a032a07b83885ac`，镜像 tag `sub2api:prod-v0.2.27-698dd1bbd`，无数据库迁移（维持 333 项）。见 [2026-12-09 发布记录](../ops/2026-12-09-router-v0.2.27-deployment.md)。
 - 2026-11-20 v0.2.23 小版本（订单号不再暴露自增 ID）：源码 `adcf2f2f34ae9d67e99eec25d46061563b03b16c`，镜像 tag `sub2api:prod-v0.2.23-adcf2f2f3`，无数据库迁移（维持 333 项）。见 [2026-11-20 发布记录](../ops/2026-11-20-router-order-no-deployment.md)。
 - 2026-11-23 v0.2.23 小版本（新用户 /start 引导页）：源码 `5b911fe7c47b111276a729dc03f45d623a8b2d89`，镜像 tag `sub2api:prod-v0.2.23-5b911fe7c`，只改前端，无数据库迁移（维持 333 项）。见 [2026-11-23 发布记录](../ops/2026-11-23-router-start-onboarding-deployment.md)。
